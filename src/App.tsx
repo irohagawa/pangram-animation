@@ -1,4 +1,5 @@
 
+import { GIFEncoder, quantize, applyPalette } from 'gifenc'
 import { useEffect, useRef, useState } from 'react'
 import './App.css'
 
@@ -767,10 +768,10 @@ function drawAnimationFrame(
   const paletteTop = getPaletteTop(gridRows, hasText)
 
   const imageHeight =
-  paletteTop +
-  CELL_SIZE * PALETTE_ROWS +
-  PALETTE_PADDING
-    
+    paletteTop +
+    CELL_SIZE * PALETTE_ROWS +
+    PALETTE_PADDING
+
   const moves = getMoveData(
     regulation,
     cleanText,
@@ -792,14 +793,14 @@ function drawAnimationFrame(
   const returnStart = decoratedEnd + ANIMATION.cleanHold
 
 
-drawBackground(ctx, imageHeight)
+  drawBackground(ctx, imageHeight)
 
-if (hasText) {
-  drawCanvasArea(ctx, gridRows)
-  drawGrid(ctx, gridRows)
-}
+  if (hasText) {
+    drawCanvasArea(ctx, gridRows)
+    drawGrid(ctx, gridRows)
+  }
 
-drawPaletteBackground(ctx, gridRows, hasText)
+  drawPaletteBackground(ctx, gridRows, hasText)
 
 
   // 往路：パレットからキャンバスへ
@@ -927,9 +928,9 @@ function App() {
   const paletteTop = getPaletteTop(gridRows, hasText)
 
   const imageHeight =
-  paletteTop +
-  CELL_SIZE * PALETTE_ROWS +
-  PALETTE_PADDING
+    paletteTop +
+    CELL_SIZE * PALETTE_ROWS +
+    PALETTE_PADDING
 
   // 自動生成された清音表記を判定
   const result = validateCleanText(
@@ -1041,6 +1042,103 @@ function App() {
   // 画面表示
   // ==================================================
 
+  // PNG画像を保存
+  function handleSavePNG(): void {
+    const canvas = canvasRef.current
+    if (!canvas) return
+
+    const link = document.createElement('a')
+    link.download = 'pangram.png'
+    link.href = canvas.toDataURL('image/png')
+    link.click()
+  }
+
+  // GIFアニメーションを保存
+  function handleSaveGIF(): void {
+    const gridRows = getRequiredGridRows(cleanText, direction)
+    const hasText = cleanText.trim().length > 0
+    const paletteTop = getPaletteTop(gridRows, hasText)
+
+    const imageHeight =
+      paletteTop +
+      CELL_SIZE * PALETTE_ROWS +
+      PALETTE_PADDING
+
+    const moves = getMoveData(regulation, cleanText, direction)
+
+    const returnEnd =
+      moves.length > 0
+        ? Math.max(
+          ...moves.map(
+            (move) =>
+              move.returnStartTime + ANIMATION.moveDuration,
+          ),
+        )
+        : 0
+
+    const animationDuration =
+      returnEnd + ANIMATION.paletteHold
+
+    const frameInterval = 100
+
+    const offscreenCanvas = document.createElement('canvas')
+    offscreenCanvas.width = IMAGE_WIDTH
+    offscreenCanvas.height = imageHeight
+
+    const ctx = offscreenCanvas.getContext('2d')
+    if (!ctx) return
+
+    const gif = GIFEncoder()
+
+    for (
+      let elapsed = 0;
+      elapsed < animationDuration;
+      elapsed += frameInterval
+    ) {
+      drawAnimationFrame(
+        ctx,
+        regulation,
+        cleanText,
+        decoratedText,
+        direction,
+        elapsed,
+      )
+
+      const imageData = ctx.getImageData(
+        0,
+        0,
+        IMAGE_WIDTH,
+        imageHeight,
+      )
+
+      const palette = quantize(imageData.data, 256)
+      const index = applyPalette(imageData.data, palette)
+
+      gif.writeFrame(index, IMAGE_WIDTH, imageHeight, {
+        palette,
+        delay: frameInterval,
+        repeat: 0,
+      })
+    }
+
+    gif.finish()
+
+    const gifData = new Uint8Array(gif.bytes())
+
+    const blob = new Blob([gifData.buffer as ArrayBuffer], {
+      type: 'image/gif',
+    })
+
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+
+    link.href = url
+    link.download = 'pangram.gif'
+    link.click()
+
+    URL.revokeObjectURL(url)
+  }
+
   return (
     <main className="container">
 
@@ -1082,6 +1180,7 @@ function App() {
                 value={key}
                 checked={regulation === key}
                 onChange={() => setRegulation(key)}
+                disabled={isPlaying}
               />
 
               <strong>{key}</strong>：
@@ -1095,19 +1194,31 @@ function App() {
         <h2>② 作品を入力</h2>
 
         <p className="description">
-          実際に表示したいかな表記を入力してください。
-          濁点・半濁点・拗音・促音なども使用できます。
-          スペースと改行は画像に反映されます。
+          <span>実際に表示したいかな表記を入力してください。</span>
+          <span>濁点・半濁点・拗音・促音なども使用できます。</span>
+          <span>スペースと改行は画像に反映されます。</span>
         </p>
 
+        <button
+          type="button"
+          onClick={() => setDecoratedText('')}
+          disabled={isPlaying || decoratedText.length === 0}
+        >
+          作品入力欄をクリア
+        </button>
+
         <textarea
+          className="work-input"
           placeholder="ここに作品を入力してください。"
           rows={12}
           value={decoratedText}
           onChange={(event) =>
             setDecoratedText(event.target.value)
           }
+          disabled={isPlaying}
         />
+
+
 
         {result && (
           <p
@@ -1130,6 +1241,7 @@ function App() {
               value="horizontal"
               checked={direction === 'horizontal'}
               onChange={() => setDirection('horizontal')}
+              disabled={isPlaying}
             />
             横書き
           </label>
@@ -1141,35 +1253,54 @@ function App() {
               value="vertical"
               checked={direction === 'vertical'}
               onChange={() => setDirection('vertical')}
+              disabled={isPlaying}
             />
             縦書き
           </label>
         </div>
       </section>
 
-<section className="section">
-  <h2>④アニメーションを確認して保存(保存機能未実装)</h2>
+      <section className="section">
+        <h2>④ アニメーションを確認して保存</h2>
 
-  <div className="action-buttons">
-    <button
-      type="button"
-      onClick={() => setIsPlaying((prev) => !prev)}
-      disabled={!result?.success}
-    >
-      {isPlaying
-        ? 'アニメーション停止'
-        : 'アニメーション再生'}
-    </button>
-  </div>
+        <div className="action-buttons">
+          <button
+            type="button"
+            onClick={() => setIsPlaying((prev) => !prev)}
+            disabled={!result?.success}
+          >
+            {isPlaying
+              ? 'アニメーションを停止'
+              : 'アニメーションを再生'}
+          </button>
+        </div>
 
-  <div className="image-area">
-    <canvas
-      ref={canvasRef}
-      width={IMAGE_WIDTH}
-      height={imageHeight}
-    />
-  </div>
-</section>
+        <div className="image-area">
+          <canvas
+            ref={canvasRef}
+            width={IMAGE_WIDTH}
+            height={imageHeight}
+          />
+        </div>
+
+        <div className="save-buttons">
+          <button
+            type="button"
+            onClick={handleSavePNG}
+            disabled={isPlaying}
+          >
+            静止画像を保存（PNG）
+          </button>
+
+          <button
+            type="button"
+            onClick={handleSaveGIF}
+            disabled={!result?.success || isPlaying}
+          >
+            アニメーションを保存（GIF）
+          </button>
+        </div>
+      </section>
 
       <footer>
         <p>Created by いろは川</p>

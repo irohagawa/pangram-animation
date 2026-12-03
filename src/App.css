@@ -190,3 +190,23 @@ footer {
   flex: 1;
   min-width: 140px;
 }
+
+.save-buttons {
+  display: flex;
+  justify-content: center;
+  gap: 12px;
+  margin-top: 16px;
+  flex-wrap: wrap;
+}
+
+.save-buttons button {
+  min-width: 180px;
+}
+
+.work-input {
+  margin-top: 12px;
+}
+
+.description span {
+  display: block;
+}
