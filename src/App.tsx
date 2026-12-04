@@ -1043,15 +1043,25 @@ function App() {
   // ==================================================
 
   // PNG画像を保存
-  function handleSavePNG(): void {
-    const canvas = canvasRef.current
-    if (!canvas) return
+function handleSavePNG(): void {
+  const canvas = canvasRef.current
+  if (!canvas) return
 
+  canvas.toBlob((blob) => {
+    if (!blob) return
+
+    const url = URL.createObjectURL(blob)
     const link = document.createElement('a')
+
+    link.href = url
     link.download = 'pangram.png'
-    link.href = canvas.toDataURL('image/png')
     link.click()
-  }
+
+    setTimeout(() => {
+      URL.revokeObjectURL(url)
+    }, 1000)
+  }, 'image/png')
+}
 
   // GIFアニメーションを保存
   function handleSaveGIF(): void {
