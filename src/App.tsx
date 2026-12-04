@@ -1,6 +1,7 @@
 
 import { GIFEncoder, quantize, applyPalette } from 'gifenc'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import JSZip from 'jszip'
 import './App.css'
 
 // ==================================================
@@ -130,6 +131,57 @@ const SMALL_KANA: Record<string, string> = {
 
 function normalizeWhitespace(text: string): string {
   return text.replace(/\s/g, '')
+}
+
+// 表計算ソフトからコピーしたTSV形式のデータを解析
+function parseBatchText(text: string): string[] {
+  const works: string[] = []
+
+  let currentCell = ''
+  let insideQuotes = false
+
+  for (let i = 0; i < text.length; i++) {
+    const char = text[i]
+
+    // 引用符の処理
+    if (char === '"') {
+      if (insideQuotes && text[i + 1] === '"') {
+        currentCell += '"'
+        i++
+      } else {
+        insideQuotes = !insideQuotes
+      }
+
+      continue
+    }
+
+    // 引用符の外側にあるタブ・改行はセルの区切り
+    if (!insideQuotes && (char === '\t' || char === '\n' || char === '\r')) {
+      const cell = currentCell.replace(/\r$/, '')
+
+      if (cell.trim().length > 0) {
+        works.push(cell)
+      }
+
+      currentCell = ''
+
+      // CRLFの場合は2文字分進める
+      if (char === '\r' && text[i + 1] === '\n') {
+        i++
+      }
+
+      continue
+    }
+
+    currentCell += char
+  }
+
+  // 最後のセル
+  if (currentCell.trim().length > 0) {
+    works.push(currentCell)
+  }
+
+  return works
 }
 
 function normalizeDecoratedChar(
@@ -272,6 +324,22 @@ function getPaletteTop(
     CANVAS_TOP +
     gridRows * CELL_SIZE +
     CANVAS_PADDING +
+    PALETTE_PADDING
+  )
+}
+
+// 画像の高さを計算
+function getImageHeight(
+  text: string,
+  direction: WritingDirection,
+): number {
+  const gridRows = getRequiredGridRows(text, direction)
+  const hasText = text.trim().length > 0
+  const paletteTop = getPaletteTop(gridRows, hasText)
+
+  return (
+    paletteTop +
+    CELL_SIZE * PALETTE_ROWS +
     PALETTE_PADDING
   )
 }
@@ -696,6 +764,45 @@ function getMoveData(
   return moveData.sort((a, b) => a.order - b.order)
 }
 
+// アニメーションの時間を計算
+function getAnimationTimes(moves: MoveData[]) {
+  let lastOrder = 0
+
+  for (const move of moves) {
+    lastOrder = Math.max(lastOrder, move.order)
+  }
+
+  const moveEnd =
+    ANIMATION.initialHold +
+    lastOrder * ANIMATION.moveInterval +
+    ANIMATION.moveDuration
+
+  const cleanEnd = moveEnd + ANIMATION.cleanHold
+  const decoratedEnd = cleanEnd + ANIMATION.finalHold
+  const returnStart = decoratedEnd + ANIMATION.cleanHold
+
+  return {
+    moveEnd,
+    cleanEnd,
+    decoratedEnd,
+    returnStart,
+  }
+}
+
+// アニメーション全体の長さを計算
+function getAnimationDuration(moves: MoveData[]): number {
+  let returnEnd = 0
+
+  for (const move of moves) {
+    returnEnd = Math.max(
+      returnEnd,
+      move.returnStartTime + ANIMATION.moveDuration,
+    )
+  }
+
+  return returnEnd + ANIMATION.paletteHold
+}
+
 // アニメーション中の文字の座標を計算
 function getAnimatedPosition(
   move: MoveData,
@@ -760,37 +867,18 @@ function drawAnimationFrame(
   decoratedText: string,
   direction: WritingDirection,
   elapsed: number,
+  moves: MoveData[],
 ): void {
-
   const gridRows = getRequiredGridRows(cleanText, direction)
   const hasText = cleanText.trim().length > 0
+  const imageHeight = getImageHeight(cleanText, direction)
 
-  const paletteTop = getPaletteTop(gridRows, hasText)
-
-  const imageHeight =
-    paletteTop +
-    CELL_SIZE * PALETTE_ROWS +
-    PALETTE_PADDING
-
-  const moves = getMoveData(
-    regulation,
-    cleanText,
-    direction,
-  )
-
-  const lastOrder =
-    moves.length > 0
-      ? Math.max(...moves.map((move) => move.order))
-      : 0
-
-  const moveEnd =
-    ANIMATION.initialHold +
-    lastOrder * ANIMATION.moveInterval +
-    ANIMATION.moveDuration
-
-  const cleanEnd = moveEnd + ANIMATION.cleanHold
-  const decoratedEnd = cleanEnd + ANIMATION.finalHold
-  const returnStart = decoratedEnd + ANIMATION.cleanHold
+  const {
+    moveEnd,
+    cleanEnd,
+    decoratedEnd,
+    returnStart,
+  } = getAnimationTimes(moves)
 
 
   drawBackground(ctx, imageHeight)
@@ -805,18 +893,19 @@ function drawAnimationFrame(
 
   // 往路：パレットからキャンバスへ
   if (elapsed < moveEnd) {
-    const activeMoves = moves.filter((move) => {
+    const activeMoves: MoveData[] = []
+    const hiddenChars = new Set<string>()
+
+    for (const move of moves) {
       const startTime =
         ANIMATION.initialHold +
         move.order * ANIMATION.moveInterval
 
-      return elapsed >= startTime
-    })
-
-    const hiddenChars = new Set(
-      activeMoves.map((move) => move.char),
-    )
-
+      if (elapsed >= startTime) {
+        activeMoves.push(move)
+        hiddenChars.add(move.char)
+      }
+    }
     drawPalette(ctx, regulation, gridRows, hiddenChars, direction, hasText)
     drawMovingTiles(ctx, activeMoves, elapsed, direction)
     return
@@ -856,20 +945,21 @@ function drawAnimationFrame(
   }
 
   // 復路：キャンバスからパレットへ
-  const returningMoves = moves.filter((move) => {
-    return (
-      elapsed >= move.returnStartTime &&
-      elapsed < move.returnStartTime + ANIMATION.moveDuration
-    )
-  })
+  const returningMoves: MoveData[] = []
+  const hiddenChars = new Set<string>()
 
-  const notReturnedMoves = moves.filter((move) => {
-    return elapsed < move.returnStartTime + ANIMATION.moveDuration
-  })
+  for (const move of moves) {
+    const returnEnd =
+      move.returnStartTime + ANIMATION.moveDuration
 
-  const hiddenChars = new Set(
-    notReturnedMoves.map((move) => move.char),
-  )
+    if (elapsed >= move.returnStartTime && elapsed < returnEnd) {
+      returningMoves.push(move)
+    }
+
+    if (elapsed < returnEnd) {
+      hiddenChars.add(move.char)
+    }
+  }
 
   drawPalette(ctx, regulation, gridRows, hiddenChars, direction, hasText)
 
@@ -896,6 +986,136 @@ function drawAnimationFrame(
   )
 }
 
+// GIFデータを生成する共通関数
+function createGIFBlob(
+  regulation: Regulation,
+  cleanText: string,
+  decoratedText: string,
+  direction: WritingDirection,
+): Blob | null {
+  const imageHeight = getImageHeight(cleanText, direction)
+
+  const moves = getMoveData(regulation, cleanText, direction)
+
+  const animationDuration = getAnimationDuration(moves)
+
+  const frameInterval = 100
+
+  const offscreenCanvas = document.createElement('canvas')
+  offscreenCanvas.width = IMAGE_WIDTH
+  offscreenCanvas.height = imageHeight
+
+  const ctx = offscreenCanvas.getContext('2d')
+  if (!ctx) return null
+
+  const gif = GIFEncoder()
+
+  for (
+    let elapsed = 0;
+    elapsed < animationDuration;
+    elapsed += frameInterval
+  ) {
+    drawAnimationFrame(
+      ctx,
+      regulation,
+      cleanText,
+      decoratedText,
+      direction,
+      elapsed,
+      moves,
+    )
+
+    const imageData = ctx.getImageData(
+      0,
+      0,
+      IMAGE_WIDTH,
+      imageHeight,
+    )
+
+    const palette = quantize(imageData.data, 256)
+    const index = applyPalette(imageData.data, palette)
+
+    gif.writeFrame(index, IMAGE_WIDTH, imageHeight, {
+      palette,
+      delay: frameInterval,
+      repeat: 0,
+    })
+  }
+
+  gif.finish()
+
+  const gifData = new Uint8Array(gif.bytes())
+
+  return new Blob([gifData.buffer as ArrayBuffer], {
+    type: 'image/gif',
+  })
+}
+
+
+// 静止画PNGデータを生成する共通関数
+function createPNGBlob(
+  regulation: Regulation,
+  cleanText: string,
+  decoratedText: string,
+  direction: WritingDirection,
+): Promise<Blob | null> {
+  const gridRows = getRequiredGridRows(cleanText, direction)
+  const imageHeight = getImageHeight(cleanText, direction)
+
+  const canvas = document.createElement('canvas')
+  canvas.width = IMAGE_WIDTH
+  canvas.height = imageHeight
+
+  const ctx = canvas.getContext('2d')
+  if (!ctx) return Promise.resolve(null)
+
+  drawImage(
+    ctx,
+    regulation,
+    cleanText,
+    decoratedText,
+    direction,
+    gridRows,
+    imageHeight,
+  )
+
+  return new Promise<Blob | null>((resolve) => {
+    canvas.toBlob(resolve, 'image/png')
+  })
+}
+
+// Blobをダウンロード
+function downloadBlob(blob: Blob, filename: string): void {
+  const url = URL.createObjectURL(blob)
+  const link = document.createElement('a')
+
+  link.href = url
+  link.download = filename
+  link.click()
+
+  setTimeout(() => URL.revokeObjectURL(url), 1000)
+}
+
+// 画面更新を待つ
+function waitForRender(): Promise<void> {
+  return new Promise((resolve) => {
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => resolve())
+    })
+  })
+}
+
+// 保存ボタンを一定時間後に再有効化
+function waitBeforeResetSaving(
+  setIsSaving: (value: boolean) => void,
+  releaseLock: () => void,
+): void {
+  setTimeout(() => {
+    releaseLock()
+    setIsSaving(false)
+  }, 1500)
+}
+
 // ==================================================
 // 10. メインコンポーネント
 // ==================================================
@@ -914,23 +1134,55 @@ function App() {
 
   const [isPlaying, setIsPlaying] = useState(false)
 
+  // 保存処理中・連続クリック防止
+  const [isSaving, setIsSaving] = useState(false)
+
+  const [isBatchMode, setIsBatchMode] = useState(false)
+  const [batchText, setBatchText] = useState('')
+
+  const savingLockRef = useRef(false)
+
+  // 一括入力された作品を配列に変換
+  const batchWorks = useMemo(
+    () => parseBatchText(batchText),
+    [batchText],
+  )
+
+  // 一括入力された各作品を検証
+  const batchResults = useMemo(
+    () =>
+      batchWorks.map((work) => {
+        const clean = createCleanText(work, regulation)
+        return validateCleanText(clean, regulation)
+      }),
+    [batchWorks, regulation],
+  )
+
+  // エラーがある作品の番号
+  const batchErrors = useMemo(
+    () =>
+      batchResults
+        .map((result, index) =>
+          !result || !result.success ? index + 1 : null
+        )
+        .filter((index): index is number => index !== null),
+    [batchResults],
+  )
+
+  // プレビューに表示する作品（一括モードでは最初の作品）
+  const previewText = isBatchMode
+    ? (batchWorks[0] ?? '')
+    : decoratedText
+
   // 清音表記を自動生成
   const cleanText = createCleanText(
-    decoratedText,
+    previewText,
     regulation,
   )
 
   // 画像サイズを計算
-
   const gridRows = getRequiredGridRows(cleanText, direction)
-  const hasText = cleanText.trim().length > 0
-
-  const paletteTop = getPaletteTop(gridRows, hasText)
-
-  const imageHeight =
-    paletteTop +
-    CELL_SIZE * PALETTE_ROWS +
-    PALETTE_PADDING
+  const imageHeight = getImageHeight(cleanText, direction)
 
   // 自動生成された清音表記を判定
   const result = validateCleanText(
@@ -954,7 +1206,7 @@ function App() {
       ctx,
       regulation,
       cleanText,
-      decoratedText,
+      previewText,
       direction,
       gridRows,
       imageHeight,
@@ -963,6 +1215,7 @@ function App() {
     isPlaying,
     regulation,
     cleanText,
+    previewText,
     decoratedText,
     direction,
     gridRows,
@@ -989,18 +1242,7 @@ function App() {
       direction,
     )
 
-    const returnEnd =
-      moves.length > 0
-        ? Math.max(
-          ...moves.map(
-            (move) =>
-              move.returnStartTime + ANIMATION.moveDuration,
-          ),
-        )
-        : 0
-
-    const animationDuration =
-      returnEnd + ANIMATION.paletteHold
+    const animationDuration = getAnimationDuration(moves)
 
     const animate = (now: number) => {
       const elapsed =
@@ -1010,9 +1252,10 @@ function App() {
         ctx,
         regulation,
         cleanText,
-        decoratedText,
+        previewText,
         direction,
         elapsed,
+        moves,
       )
 
       animationFrameRef.current =
@@ -1043,110 +1286,140 @@ function App() {
   // ==================================================
 
   // PNG画像を保存
-function handleSavePNG(): void {
-  const canvas = canvasRef.current
-  if (!canvas) return
+  async function handleSavePNG(): Promise<void> {
+    if (savingLockRef.current) return
 
-  canvas.toBlob((blob) => {
-    if (!blob) return
+    savingLockRef.current = true
+    setIsSaving(true)
+    // ボタンの無効化を画面に反映してからPNG生成を開始
+    await waitForRender()
 
-    const url = URL.createObjectURL(blob)
-    const link = document.createElement('a')
+    try {
+      const canvas = canvasRef.current
+      if (!canvas) return
 
-    link.href = url
-    link.download = 'pangram.png'
-    link.click()
+      const blob = await new Promise<Blob | null>((resolve) => {
+        canvas.toBlob(resolve, 'image/png')
+      })
 
-    setTimeout(() => {
-      URL.revokeObjectURL(url)
-    }, 1000)
-  }, 'image/png')
-}
+      if (!blob) return
+
+      downloadBlob(blob, 'pangram.png')
+    } finally {
+      waitBeforeResetSaving(setIsSaving, () => {
+        savingLockRef.current = false
+      })
+    }
+  }
 
   // GIFアニメーションを保存
-  function handleSaveGIF(): void {
-    const gridRows = getRequiredGridRows(cleanText, direction)
-    const hasText = cleanText.trim().length > 0
-    const paletteTop = getPaletteTop(gridRows, hasText)
+  async function handleSaveGIF(): Promise<void> {
+    if (savingLockRef.current) return
+    savingLockRef.current = true
+    setIsSaving(true)
 
-    const imageHeight =
-      paletteTop +
-      CELL_SIZE * PALETTE_ROWS +
-      PALETTE_PADDING
+    // ボタンの無効化を画面に反映してからGIF生成を開始
+    await waitForRender()
 
-    const moves = getMoveData(regulation, cleanText, direction)
-
-    const returnEnd =
-      moves.length > 0
-        ? Math.max(
-          ...moves.map(
-            (move) =>
-              move.returnStartTime + ANIMATION.moveDuration,
-          ),
-        )
-        : 0
-
-    const animationDuration =
-      returnEnd + ANIMATION.paletteHold
-
-    const frameInterval = 100
-
-    const offscreenCanvas = document.createElement('canvas')
-    offscreenCanvas.width = IMAGE_WIDTH
-    offscreenCanvas.height = imageHeight
-
-    const ctx = offscreenCanvas.getContext('2d')
-    if (!ctx) return
-
-    const gif = GIFEncoder()
-
-    for (
-      let elapsed = 0;
-      elapsed < animationDuration;
-      elapsed += frameInterval
-    ) {
-      drawAnimationFrame(
-        ctx,
+    try {
+      const blob = createGIFBlob(
         regulation,
         cleanText,
         decoratedText,
         direction,
-        elapsed,
       )
 
-      const imageData = ctx.getImageData(
-        0,
-        0,
-        IMAGE_WIDTH,
-        imageHeight,
-      )
+      if (!blob) return
 
-      const palette = quantize(imageData.data, 256)
-      const index = applyPalette(imageData.data, palette)
-
-      gif.writeFrame(index, IMAGE_WIDTH, imageHeight, {
-        palette,
-        delay: frameInterval,
-        repeat: 0,
+      downloadBlob(blob, 'pangram.gif')
+    } finally {
+      waitBeforeResetSaving(setIsSaving, () => {
+        savingLockRef.current = false
       })
     }
+  }
 
-    gif.finish()
+  // 複数のGIFを生成してZIPで保存
+  async function handleSaveBatchGIF(): Promise<void> {
+    if (
+      savingLockRef.current ||
+      batchWorks.length === 0 ||
+      batchErrors.length > 0
+    ) return
 
-    const gifData = new Uint8Array(gif.bytes())
+    savingLockRef.current = true
+    setIsSaving(true)
+    // ボタンの無効化を画面に反映してからPNG生成を開始
+    await waitForRender()
 
-    const blob = new Blob([gifData.buffer as ArrayBuffer], {
-      type: 'image/gif',
-    })
+    try {
+      const zip = new JSZip()
 
-    const url = URL.createObjectURL(blob)
-    const link = document.createElement('a')
+      batchWorks.forEach((work, index) => {
+        const clean = createCleanText(work, regulation)
 
-    link.href = url
-    link.download = 'pangram.gif'
-    link.click()
+        const blob = createGIFBlob(
+          regulation,
+          clean,
+          work,
+          direction,
+        )
 
-    URL.revokeObjectURL(url)
+        if (blob) {
+          const filename = `${String(index + 1).padStart(2, '0')}.gif`
+          zip.file(filename, blob)
+        }
+      })
+
+      const zipBlob = await zip.generateAsync({ type: 'blob' })
+
+      downloadBlob(zipBlob, 'pangrams-gif.zip')
+    } finally {
+      waitBeforeResetSaving(setIsSaving, () => {
+        savingLockRef.current = false
+      })
+    }
+  }
+
+  // 複数のPNGを生成してZIPで保存
+  async function handleSaveBatchPNG(): Promise<void> {
+    if (
+      savingLockRef.current ||
+      batchWorks.length === 0 ||
+      batchErrors.length > 0
+    ) return
+
+    savingLockRef.current = true
+    setIsSaving(true)
+    await waitForRender()
+
+    try {
+      const zip = new JSZip()
+
+      for (let index = 0; index < batchWorks.length; index++) {
+        const work = batchWorks[index]
+        const clean = createCleanText(work, regulation)
+
+        const blob = await createPNGBlob(
+          regulation,
+          clean,
+          work,
+          direction,
+        )
+
+        if (blob) {
+          const filename = `${String(index + 1).padStart(2, '0')}.png`
+          zip.file(filename, blob)
+        }
+      }
+
+      const zipBlob = await zip.generateAsync({ type: 'blob' })
+      downloadBlob(zipBlob, 'pangrams-png.zip')
+    } finally {
+      waitBeforeResetSaving(setIsSaving, () => {
+        savingLockRef.current = false
+      })
+    }
   }
 
   return (
@@ -1179,6 +1452,26 @@ function handleSavePNG(): void {
       </header>
 
       <section className="section">
+        <label>
+          <input
+            type="checkbox"
+            checked={isBatchMode}
+            onChange={(event) =>
+              setIsBatchMode(event.target.checked)
+            }
+            disabled={isPlaying}
+          />
+          複数のパングラムを一括でGIFアニメ化
+        </label>
+
+        {isBatchMode && (
+          <p>
+            同一レギュレーションの作品であればまとめてGIFアニメ化できます。
+          </p>
+        )}
+      </section>
+
+      <section className="section">
         <h2>① レギュレーションを選択</h2>
 
         <div className="regulations">
@@ -1200,45 +1493,84 @@ function handleSavePNG(): void {
         </div>
       </section>
 
-      <section className="section">
-        <h2>② 作品を入力</h2>
+      {!isBatchMode ? (
+        <section className="section">
+          <h2>② 作品を入力</h2>
 
-        <p className="description">
-          <span>実際に表示したいかな表記を入力してください。</span>
-          <span>濁点・半濁点・拗音・促音なども使用できます。</span>
-          <span>スペースと改行は画像に反映されます。</span>
-        </p>
-
-        <button
-          type="button"
-          onClick={() => setDecoratedText('')}
-          disabled={isPlaying || decoratedText.length === 0}
-        >
-          作品入力欄をクリア
-        </button>
-
-        <textarea
-          className="work-input"
-          placeholder="ここに作品を入力してください。"
-          rows={12}
-          value={decoratedText}
-          onChange={(event) =>
-            setDecoratedText(event.target.value)
-          }
-          disabled={isPlaying}
-        />
-
-
-
-        {result && (
-          <p
-            className={`result ${result.success ? 'success' : 'error'
-              }`}
-          >
-            {result.message}
+          <p className="description">
+            <span>実際に表示したいかな表記を入力してください。</span>
+            <span>濁点・半濁点・拗音・促音なども使用できます。</span>
+            <span>スペースと改行は画像に反映されます。</span>
           </p>
-        )}
-      </section>
+
+          <button
+            type="button"
+            onClick={() => setDecoratedText('')}
+            disabled={isPlaying || decoratedText.length === 0}
+          >
+            作品入力欄をクリア
+          </button>
+
+          <textarea
+            className="work-input"
+            placeholder="ここに作品を入力してください。"
+            rows={12}
+            value={decoratedText}
+            onChange={(event) =>
+              setDecoratedText(event.target.value)
+            }
+            disabled={isPlaying}
+          />
+
+          {result && (
+            <p
+              className={`result ${result.success ? 'success' : 'error'
+                }`}
+            >
+              {result.message}
+            </p>
+          )}
+        </section>
+      ) : (
+        <section className="section">
+          <h2>② 作品群を入力</h2>
+
+          <p className="description">
+            <span>表計算ソフトから作品群をコピーして貼り付けてください。</span>
+            <span>タブ・改行で区切られた各セルを1作品として扱います。</span>
+            <span>空のセルは無視されます。</span>
+          </p>
+
+          <button
+            type="button"
+            onClick={() => setBatchText('')}
+            disabled={isPlaying || batchText.length === 0}
+          >
+            作品群入力欄をクリア
+          </button>
+
+          <textarea
+            className="work-input"
+            placeholder="ここに作品群を貼り付けてください。"
+            rows={12}
+            value={batchText}
+            onChange={(event) =>
+              setBatchText(event.target.value)
+            }
+            disabled={isPlaying}
+          />
+          {batchWorks.length > 0 && (
+            <p>
+              {batchErrors.length === 0
+                ? 'すべての作品がレギュレーションを満たしています。'
+                : `エラー：${batchErrors.map((index) => `${index}作品目`).join('、')}に問題があります。`}
+            </p>
+          )}
+          <p>
+            入力作品数：{batchWorks.length}作品
+          </p>
+        </section>
+      )}
 
       <section className="section">
         <h2>③ 書字方向</h2>
@@ -1294,21 +1626,53 @@ function handleSavePNG(): void {
         </div>
 
         <div className="save-buttons">
-          <button
-            type="button"
-            onClick={handleSavePNG}
-            disabled={isPlaying}
-          >
-            静止画像を保存（PNG）
-          </button>
+          {isBatchMode ? (
+            <>
+              <button
+                type="button"
+                onClick={handleSaveBatchPNG}
+                disabled={
+                  batchWorks.length === 0 ||
+                  batchErrors.length > 0 ||
+                  isPlaying ||
+                  isSaving
+                }
+              >
+                静止画像をまとめて保存（PNG・ZIP）
+              </button>
 
-          <button
-            type="button"
-            onClick={handleSaveGIF}
-            disabled={!result?.success || isPlaying}
-          >
-            アニメーションを保存（GIF）
-          </button>
+              <button
+                type="button"
+                onClick={handleSaveBatchGIF}
+                disabled={
+                  batchWorks.length === 0 ||
+                  batchErrors.length > 0 ||
+                  isPlaying ||
+                  isSaving
+                }
+              >
+                アニメーションをまとめて保存（GIF・ZIP）
+              </button>
+            </>
+          ) : (
+            <>
+              <button
+                type="button"
+                onClick={handleSavePNG}
+                disabled={!result?.success || isPlaying || isSaving}
+              >
+                静止画像を保存（PNG）
+              </button>
+
+              <button
+                type="button"
+                onClick={handleSaveGIF}
+                disabled={!result?.success || isPlaying || isSaving}
+              >
+                アニメーションを保存（GIF）
+              </button>
+            </>
+          )}
         </div>
       </section>
 
