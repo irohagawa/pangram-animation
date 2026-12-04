@@ -1659,7 +1659,7 @@ function App() {
               <button
                 type="button"
                 onClick={handleSavePNG}
-                disabled={!result?.success || isPlaying || isSaving}
+                disabled={isPlaying || isSaving}
               >
                 静止画像を保存（PNG）
               </button>
@@ -1674,6 +1674,10 @@ function App() {
             </>
           )}
         </div>
+
+        <p className="save-note">
+          アニメーションの保存には時間がかかることがあります。
+        </p>
       </section>
 
       <footer>

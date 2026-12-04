@@ -210,3 +210,10 @@ footer {
 .description span {
   display: block;
 }
+
+.save-note {
+  text-align: center;
+  font-size: 0.85rem;
+  color: #888;
+  margin-top: 8px;
+}
