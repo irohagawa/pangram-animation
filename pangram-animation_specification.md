@@ -1,6 +1,6 @@
 # パングラムアニメGIF作成｜仕様書
 
-最終更新：2026年12月4日（横幅可変化・自由利用の明記を反映、GitHubへpush済み）
+最終更新：2026年12月4日（横幅可変化・自由利用の明記・`<html lang>` の修正を反映。横幅可変化と自由利用の明記はGitHubへpush済み）
 
 > 本書は、仕様書（docx）、`App.tsx` / `App.css` の全文、設定ファイル一式（`package.json`、`package-lock.json`、`vite.config.ts`、`tsconfig*.json`、`eslint.config.js`、`index.html`、`main.tsx`、`index.css`、`gifenc.d.ts`、`README.md`）、および開発中の会話で確認できた内容を整理したものです。
 > 設定ファイル一式は、実際に `npm ci` → `npm run build` → `npm run lint` を実行して検証しました（18章）。
@@ -456,7 +456,7 @@ pangram-animation/
 | 項目 | 内容 |
 | --- | --- |
 | `<title>` | 「パングラムアニメ化ツール」（画面の見出し「パングラムアニメGIF作成」とは異なる） |
-| `<html lang>` | `en`（コンテンツは日本語） |
+| `<html lang>` | `ja`（2026-12-04 に `en` から修正） |
 | ファビコン | `href="/favicon.svg"`。ビルド時にViteが `/pangram-animation/favicon.svg` へ書き換える（ビルド結果で確認済み） |
 | apple-touch-icon | ベースパスを手書きしており、ビルド後もそのまま `/pangram-animation/apple-touch-icon.png` |
 | viewport | `width=device-width, initial-scale=1.0` |
@@ -514,6 +514,12 @@ push後、GitHubリポジトリの Actions で最新ワークフローに緑の�
 - 15列の横書き・14行の縦書きで、タイル座標・パレットの右端固定を確認し、描画した画像でも見た目を確認。
 - 公開サイトでの動作確認と GitHub への push は完了（ユーザー確認済み）。
 
+### 2026-12-04（`index.html` の言語指定）
+
+- `<html lang="en">` を `<html lang="ja">` に変更した（コンテンツが日本語のため）。
+- 変更はこの1行のみ。`npm run build` が成功し、ビルド後の `dist/index.html` でも `lang="ja"` になることを確認した。
+- GitHubへのpushは未実施（`index.html` を差し替えて、13章の手順で反映する）。
+
 ---
 
 ## 15. 現時点の仕様・注意事項
@@ -541,7 +547,7 @@ push後、GitHubリポジトリの Actions で最新ワークフローに緑の�
 5. **空白文字の扱いの統一**：`isBlankChar` を `\s` 全般に合わせる。
 6. **Viteテンプレートの残り**：`src/assets/` の画像、`public/icons.svg` が未使用であれば削除する。
 7. **noteのURL**：`168g` と `168gawa` のどちらが正しいか確認する。
-8. **`index.html` の見直し**：`<title>`（現状「パングラムアニメ化ツール」）を画面の見出しと揃えるか決める。`<html lang="en">` を `ja` にする。
+8. **`index.html` の `<title>`**：現状「パングラムアニメ化ツール」で、画面の見出し「パングラムアニメGIF作成」と異なる。揃えるか決める。（`<html lang>` は 2026-12-04 に `ja` へ修正済み）
 9. **README.md**：Viteテンプレートの初期内容のままなので、アプリの説明に書き換える。
 10. **`index.css` と `App.css` の重複**：`box-sizing` の指定が重複している。
 
@@ -569,6 +575,7 @@ push後、GitHubリポジトリの Actions で最新ワークフローに緑の�
 | `npm run build`（`tsc -b && vite build`） | 成功（19モジュール、JS 約341 kB / gzip 約107 kB、CSS 約2.2 kB） |
 | ビルド後の `index.html` | ファビコンは `/pangram-animation/favicon.svg` に書き換わり、apple-touch-icon は `/pangram-animation/apple-touch-icon.png` のまま。JS・CSS は `/pangram-animation/assets/` 配下 |
 | `npm run lint` | エラー 0 件、警告 1 件（再生用 `useEffect` の依存配列に `previewText` がない。16章の項目4） |
+| `<html lang="ja">` への変更後の `npm run build` | 成功。`dist/index.html` が `lang="ja"` になることを確認 |
 | TypeScriptの strict | 明示なしだが有効（検証用コードでエラーになることを確認） |
 
 制約：
