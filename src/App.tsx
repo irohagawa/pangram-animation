@@ -1,4 +1,3 @@
-
 import { GIFEncoder, quantize, applyPalette } from 'gifenc'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import JSZip from 'jszip'
@@ -8,10 +7,13 @@ import './App.css'
 // 1. 基本設定
 // ==================================================
 
-const IMAGE_WIDTH = 1080
-
 const CELL_SIZE = 96
-const GRID_COLUMNS = 11
+
+// 作品を置くグリッドの最小列数（これ以上は作品に合わせて横に伸びる）
+const MIN_GRID_COLUMNS = 11
+
+// パレットの列数（右端に固定され、幅が伸びたときは左側に余白ができる）
+const PALETTE_COLUMNS = 11
 
 const CANVAS_PADDING = 12
 const CANVAS_TOP = CANVAS_PADDING
@@ -131,6 +133,11 @@ const SMALL_KANA: Record<string, string> = {
 
 function normalizeWhitespace(text: string): string {
   return text.replace(/\s/g, '')
+}
+
+// 画像上でタイルを置かない文字
+function isBlankChar(char: string): boolean {
+  return char === ' ' || char === '　' || char === '\t'
 }
 
 // 表計算ソフトからコピーしたTSV形式のデータを解析
@@ -328,6 +335,68 @@ function getPaletteTop(
   )
 }
 
+// 作品の描画に必要なグリッドの列数（最低 MIN_GRID_COLUMNS）
+function getRequiredGridColumns(
+  text: string,
+  direction: WritingDirection,
+): number {
+  const lines = text
+    .replace(/\r\n/g, '\n')
+    .replace(/\r/g, '\n')
+    .split('\n')
+
+  let columns = 0
+
+  if (direction === 'horizontal') {
+    // 各行で、文字が置かれる最も右の列まで
+    for (const line of lines) {
+      const chars = [...line]
+
+      for (let i = chars.length - 1; i >= 0; i--) {
+        if (!isBlankChar(chars[i])) {
+          columns = Math.max(columns, i + 1)
+          break
+        }
+      }
+    }
+  } else {
+    // 文字を含む最後の行まで（行＝列）
+    lines.forEach((line, index) => {
+      if ([...line].some((char) => !isBlankChar(char))) {
+        columns = index + 1
+      }
+    })
+  }
+
+  return Math.max(MIN_GRID_COLUMNS, columns)
+}
+
+// 画像の幅を計算
+function getImageWidthFromColumns(gridColumns: number): number {
+  return gridColumns * CELL_SIZE + CANVAS_PADDING * 2
+}
+
+function getImageWidth(
+  text: string,
+  direction: WritingDirection,
+): number {
+  return getImageWidthFromColumns(
+    getRequiredGridColumns(text, direction),
+  )
+}
+
+// パレットの列のx座標（右端基準：columnIndex 0 が最も右）
+function getPaletteColumnX(
+  imageWidth: number,
+  columnIndex: number,
+): number {
+  return (
+    imageWidth -
+    PALETTE_PADDING -
+    (columnIndex + 1) * CELL_SIZE
+  )
+}
+
 // 画像の高さを計算
 function getImageHeight(
   text: string,
@@ -347,6 +416,7 @@ function getImageHeight(
 function getPalettePosition(
   char: string,
   regulation: Regulation,
+  imageWidth: number,
   gridRows: number,
 ): { x: number; y: number } | null {
   const paletteTop = getPaletteTop(gridRows, true)
@@ -357,17 +427,21 @@ function getPalettePosition(
 
     if (rowIndex !== -1) {
       return {
-        x:
-          PALETTE_PADDING +
-          (GRID_COLUMNS - 1 - columnIndex) * CELL_SIZE,
+        x: getPaletteColumnX(imageWidth, columnIndex),
         y: paletteTop + rowIndex * CELL_SIZE,
       }
     }
   }
 
+  // 「ん」「っ」「ー」はパレットの左端の列
+  const lastColumnX = getPaletteColumnX(
+    imageWidth,
+    PALETTE_COLUMNS - 1,
+  )
+
   if (char === 'ん' && regulation !== 'IRH47') {
     return {
-      x: PALETTE_PADDING,
+      x: lastColumnX,
       y: paletteTop,
     }
   }
@@ -375,14 +449,14 @@ function getPalettePosition(
   if (regulation === 'kiz48') {
     if (char === 'っ') {
       return {
-        x: PALETTE_PADDING,
+        x: lastColumnX,
         y: paletteTop + 2 * CELL_SIZE,
       }
     }
 
     if (char === 'ー') {
       return {
-        x: PALETTE_PADDING,
+        x: lastColumnX,
         y: paletteTop + 4 * CELL_SIZE,
       }
     }
@@ -424,6 +498,7 @@ function getTextPositions(
 
   const lines = normalizedText.split('\n')
   const positions: Position[] = []
+  const gridColumns = getRequiredGridColumns(text, direction)
 
   if (direction === 'horizontal') {
     lines.forEach((line, row) => {
@@ -432,8 +507,7 @@ function getTextPositions(
       const chars = [...line]
 
       chars.forEach((char, column) => {
-        if (column >= GRID_COLUMNS) return
-        if (char === ' ' || char === '　' || char === '\t') return
+        if (isBlankChar(char)) return
 
         positions.push({
           char,
@@ -444,18 +518,16 @@ function getTextPositions(
     })
   } else {
     lines.forEach((line, column) => {
-      if (column >= GRID_COLUMNS) return
-
       const chars = [...line]
 
       chars.forEach((char, row) => {
-        if (char === ' ' || char === '　' || char === '\t') return
+        if (isBlankChar(char)) return
 
         positions.push({
           char,
           x:
             CANVAS_PADDING +
-            (GRID_COLUMNS - 1 - column) * CELL_SIZE,
+            (gridColumns - 1 - column) * CELL_SIZE,
           y: CANVAS_TOP + row * CELL_SIZE,
         })
       })
@@ -543,22 +615,24 @@ function drawTile(
 // 画像全体の背景
 function drawBackground(
   ctx: CanvasRenderingContext2D,
+  imageWidth: number,
   imageHeight: number,
 ): void {
   ctx.fillStyle = COLORS.background
-  ctx.fillRect(0, 0, IMAGE_WIDTH, imageHeight)
+  ctx.fillRect(0, 0, imageWidth, imageHeight)
 }
 
 // キャンバスの背景
 function drawCanvasArea(
   ctx: CanvasRenderingContext2D,
+  gridColumns: number,
   gridRows: number,
 ): void {
   ctx.fillStyle = COLORS.canvas
   ctx.fillRect(
     CANVAS_PADDING,
     CANVAS_TOP - CANVAS_PADDING,
-    CELL_SIZE * GRID_COLUMNS,
+    CELL_SIZE * gridColumns,
     CELL_SIZE * gridRows + CANVAS_PADDING * 2,
   )
 }
@@ -566,12 +640,13 @@ function drawCanvasArea(
 // グリッド
 function drawGrid(
   ctx: CanvasRenderingContext2D,
+  gridColumns: number,
   gridRows: number,
 ): void {
   ctx.strokeStyle = COLORS.grid
   ctx.lineWidth = 2
 
-  for (let x = 0; x <= GRID_COLUMNS; x++) {
+  for (let x = 0; x <= gridColumns; x++) {
     const xPosition = CANVAS_PADDING + x * CELL_SIZE
 
     ctx.beginPath()
@@ -589,7 +664,7 @@ function drawGrid(
     ctx.beginPath()
     ctx.moveTo(CANVAS_PADDING, yPosition)
     ctx.lineTo(
-      CANVAS_PADDING + GRID_COLUMNS * CELL_SIZE,
+      CANVAS_PADDING + gridColumns * CELL_SIZE,
       yPosition,
     )
     ctx.stroke()
@@ -599,6 +674,7 @@ function drawGrid(
 // パレットの背景
 function drawPaletteBackground(
   ctx: CanvasRenderingContext2D,
+  imageWidth: number,
   gridRows: number,
   hasText: boolean,
 ): void {
@@ -609,7 +685,7 @@ function drawPaletteBackground(
   ctx.fillRect(
     0,
     paletteTop - PALETTE_PADDING,
-    IMAGE_WIDTH,
+    imageWidth,
     CELL_SIZE * PALETTE_ROWS + PALETTE_PADDING * 2,
   )
 }
@@ -618,6 +694,7 @@ function drawPaletteBackground(
 function drawPalette(
   ctx: CanvasRenderingContext2D,
   regulation: Regulation,
+  imageWidth: number,
   gridRows: number,
   hiddenChars: Set<string> = new Set(),
   direction: WritingDirection = 'horizontal',
@@ -631,9 +708,7 @@ function drawPalette(
     column.forEach((char, rowIndex) => {
       if (!char || hiddenChars.has(char)) return
 
-      const x =
-        PALETTE_PADDING +
-        (GRID_COLUMNS - 1 - columnIndex) * CELL_SIZE
+      const x = getPaletteColumnX(imageWidth, columnIndex)
 
       const y = paletteTop + rowIndex * CELL_SIZE
 
@@ -641,11 +716,17 @@ function drawPalette(
     })
   })
 
+  // 「ん」「っ」「ー」はパレットの左端の列
+  const lastColumnX = getPaletteColumnX(
+    imageWidth,
+    PALETTE_COLUMNS - 1,
+  )
+
   if (
     regulations[regulation].characters.includes('ん') &&
     !hiddenChars.has('ん')
   ) {
-    drawTile(ctx, 'ん', PALETTE_PADDING, paletteTop, direction)
+    drawTile(ctx, 'ん', lastColumnX, paletteTop, direction)
   }
 
   if (regulation === 'kiz48') {
@@ -653,7 +734,7 @@ function drawPalette(
       drawTile(
         ctx,
         'っ',
-        PALETTE_PADDING,
+        lastColumnX,
         paletteTop + 2 * CELL_SIZE,
         direction,
       )
@@ -663,7 +744,7 @@ function drawPalette(
       drawTile(
         ctx,
         'ー',
-        PALETTE_PADDING,
+        lastColumnX,
         paletteTop + 4 * CELL_SIZE,
         direction,
       )
@@ -682,16 +763,26 @@ function drawImage(
   imageHeight: number,
 ): void {
   const hasText = cleanText.trim().length > 0
+  const gridColumns = getRequiredGridColumns(cleanText, direction)
+  const imageWidth = getImageWidthFromColumns(gridColumns)
 
-  drawBackground(ctx, imageHeight)
+  drawBackground(ctx, imageWidth, imageHeight)
 
   if (hasText) {
-    drawCanvasArea(ctx, gridRows)
-    drawGrid(ctx, gridRows)
+    drawCanvasArea(ctx, gridColumns, gridRows)
+    drawGrid(ctx, gridColumns, gridRows)
   }
 
-  drawPaletteBackground(ctx, gridRows, hasText)
-  drawPalette(ctx, regulation, gridRows, new Set(), direction, hasText)
+  drawPaletteBackground(ctx, imageWidth, gridRows, hasText)
+  drawPalette(
+    ctx,
+    regulation,
+    imageWidth,
+    gridRows,
+    new Set(),
+    direction,
+    hasText,
+  )
 
   if (hasText) {
     const positions = getDecoratedPositions(
@@ -718,6 +809,7 @@ function getMoveData(
   direction: WritingDirection,
 ): MoveData[] {
   const gridRows = getRequiredGridRows(cleanText, direction)
+  const imageWidth = getImageWidth(cleanText, direction)
   const kanaOrder = getKanaOrder(regulation)
   const positions = getTextPositions(cleanText, direction)
 
@@ -738,6 +830,7 @@ function getMoveData(
     const from = getPalettePosition(
       position.char,
       regulation,
+      imageWidth,
       gridRows,
     )
 
@@ -870,7 +963,9 @@ function drawAnimationFrame(
   moves: MoveData[],
 ): void {
   const gridRows = getRequiredGridRows(cleanText, direction)
+  const gridColumns = getRequiredGridColumns(cleanText, direction)
   const hasText = cleanText.trim().length > 0
+  const imageWidth = getImageWidthFromColumns(gridColumns)
   const imageHeight = getImageHeight(cleanText, direction)
 
   const {
@@ -881,14 +976,14 @@ function drawAnimationFrame(
   } = getAnimationTimes(moves)
 
 
-  drawBackground(ctx, imageHeight)
+  drawBackground(ctx, imageWidth, imageHeight)
 
   if (hasText) {
-    drawCanvasArea(ctx, gridRows)
-    drawGrid(ctx, gridRows)
+    drawCanvasArea(ctx, gridColumns, gridRows)
+    drawGrid(ctx, gridColumns, gridRows)
   }
 
-  drawPaletteBackground(ctx, gridRows, hasText)
+  drawPaletteBackground(ctx, imageWidth, gridRows, hasText)
 
 
   // 往路：パレットからキャンバスへ
@@ -906,7 +1001,15 @@ function drawAnimationFrame(
         hiddenChars.add(move.char)
       }
     }
-    drawPalette(ctx, regulation, gridRows, hiddenChars, direction, hasText)
+    drawPalette(
+      ctx,
+      regulation,
+      imageWidth,
+      gridRows,
+      hiddenChars,
+      direction,
+      hasText,
+    )
     drawMovingTiles(ctx, activeMoves, elapsed, direction)
     return
   }
@@ -917,7 +1020,15 @@ function drawAnimationFrame(
       moves.map((move) => move.char),
     )
 
-    drawPalette(ctx, regulation, gridRows, hiddenChars, direction, hasText)
+    drawPalette(
+      ctx,
+      regulation,
+      imageWidth,
+      gridRows,
+      hiddenChars,
+      direction,
+      hasText,
+    )
 
     const cleanPositions = getTextPositions(
       cleanText,
@@ -961,7 +1072,15 @@ function drawAnimationFrame(
     }
   }
 
-  drawPalette(ctx, regulation, gridRows, hiddenChars, direction, hasText)
+  drawPalette(
+      ctx,
+      regulation,
+      imageWidth,
+      gridRows,
+      hiddenChars,
+      direction,
+      hasText,
+    )
 
   // まだ復路を開始していない文字
   moves.forEach((move) => {
@@ -993,6 +1112,7 @@ function createGIFBlob(
   decoratedText: string,
   direction: WritingDirection,
 ): Blob | null {
+  const imageWidth = getImageWidth(cleanText, direction)
   const imageHeight = getImageHeight(cleanText, direction)
 
   const moves = getMoveData(regulation, cleanText, direction)
@@ -1002,7 +1122,7 @@ function createGIFBlob(
   const frameInterval = 100
 
   const offscreenCanvas = document.createElement('canvas')
-  offscreenCanvas.width = IMAGE_WIDTH
+  offscreenCanvas.width = imageWidth
   offscreenCanvas.height = imageHeight
 
   const ctx = offscreenCanvas.getContext('2d')
@@ -1028,14 +1148,14 @@ function createGIFBlob(
     const imageData = ctx.getImageData(
       0,
       0,
-      IMAGE_WIDTH,
+      imageWidth,
       imageHeight,
     )
 
     const palette = quantize(imageData.data, 256)
     const index = applyPalette(imageData.data, palette)
 
-    gif.writeFrame(index, IMAGE_WIDTH, imageHeight, {
+    gif.writeFrame(index, imageWidth, imageHeight, {
       palette,
       delay: frameInterval,
       repeat: 0,
@@ -1060,10 +1180,11 @@ function createPNGBlob(
   direction: WritingDirection,
 ): Promise<Blob | null> {
   const gridRows = getRequiredGridRows(cleanText, direction)
+  const imageWidth = getImageWidth(cleanText, direction)
   const imageHeight = getImageHeight(cleanText, direction)
 
   const canvas = document.createElement('canvas')
-  canvas.width = IMAGE_WIDTH
+  canvas.width = imageWidth
   canvas.height = imageHeight
 
   const ctx = canvas.getContext('2d')
@@ -1182,6 +1303,7 @@ function App() {
 
   // 画像サイズを計算
   const gridRows = getRequiredGridRows(cleanText, direction)
+  const imageWidth = getImageWidth(cleanText, direction)
   const imageHeight = getImageHeight(cleanText, direction)
 
   // 自動生成された清音表記を判定
@@ -1197,6 +1319,7 @@ function App() {
     const canvas = canvasRef.current
     if (!canvas) return
 
+    canvas.width = imageWidth
     canvas.height = imageHeight
 
     const ctx = canvas.getContext('2d')
@@ -1219,6 +1342,7 @@ function App() {
     decoratedText,
     direction,
     gridRows,
+    imageWidth,
     imageHeight,
   ])
 
@@ -1229,6 +1353,7 @@ function App() {
     const canvas = canvasRef.current
     if (!canvas) return
 
+    canvas.width = imageWidth
     canvas.height = imageHeight
 
     const ctx = canvas.getContext('2d')
@@ -1278,6 +1403,7 @@ function App() {
     decoratedText,
     direction,
     gridRows,
+    imageWidth,
     imageHeight,
   ])
 
@@ -1620,8 +1746,12 @@ function App() {
         <div className="image-area">
           <canvas
             ref={canvasRef}
-            width={IMAGE_WIDTH}
+            width={imageWidth}
             height={imageHeight}
+            style={{
+              // 横幅が伸びても1マスの表示サイズが変わらないようにする
+              maxWidth: `${Math.round((360 * imageWidth) / 1080)}px`,
+            }}
           />
         </div>
 
@@ -1674,6 +1804,10 @@ function App() {
             </>
           )}
         </div>
+
+        <p className="save-note usage-note">
+          生成した画像（PNG・GIF）は自由にお使いいただけます。
+        </p>
 
         <p className="save-note">
           アニメーションの保存には時間がかかることがあります。

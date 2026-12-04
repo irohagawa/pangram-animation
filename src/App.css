@@ -1,4 +1,3 @@
-
 #root {
   min-height: 100vh;
 }
@@ -216,4 +215,9 @@ footer {
   font-size: 0.85rem;
   color: #888;
   margin-top: 8px;
+}
+
+.usage-note {
+  color: #666;
+  margin-bottom: 0;
 }
