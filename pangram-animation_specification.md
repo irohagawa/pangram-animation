@@ -1,6 +1,6 @@
 # パングラムアニメGIF作成｜仕様書
 
-最終更新：2026年12月4日（横幅可変化・自由利用の明記・`<html lang>` の修正を反映。横幅可変化と自由利用の明記はGitHubへpush済み）
+最終更新：2026年12月4日（横幅可変化・自由利用の明記・`<html lang>` の修正・画質選択・GIFの静止フレーム統合を反映。横幅可変化と自由利用の明記はGitHubへpush済み。以降の変更は未push）
 
 > 本書は、仕様書（docx）、`App.tsx` / `App.css` の全文、設定ファイル一式（`package.json`、`package-lock.json`、`vite.config.ts`、`tsconfig*.json`、`eslint.config.js`、`index.html`、`main.tsx`、`index.css`、`gifenc.d.ts`、`README.md`）、および開発中の会話で確認できた内容を整理したものです。
 > 設定ファイル一式は、実際に `npm ci` → `npm run build` → `npm run lint` を実行して検証しました（18章）。
@@ -128,10 +128,11 @@ pangram-animation/
 | ① | レギュレーションを選択 | ラジオボタン4種（NGS46 / kiz48 / IRH47 / IRH48） |
 | ② | 作品を入力 | 単体モード：「② 作品を入力」／一括モード：「② 作品群を入力」 |
 | ③ | 書字方向 | 横書き / 縦書き（ラジオボタン） |
-| ④ | アニメーションを確認して保存 | 再生ボタン、Canvasプレビュー、保存ボタン、案内文 |
+| ④ | 保存する画像の画質 | 高品質（標準サイズ）/ 低品質（横幅620px・容量小）（ラジオボタン）と注記文 |
+| ⑤ | アニメーションを確認して保存 | 再生ボタン、Canvasプレビュー、保存ボタン、案内文 |
 | – | フッター | 「Created by いろは川」 |
 
-アニメーション再生中は、モード切替・レギュレーション・入力欄・クリアボタン・書字方向・保存ボタンがすべて無効になる（再生ボタン自体は有効のまま停止できる）。
+アニメーション再生中は、モード切替・レギュレーション・入力欄・クリアボタン・書字方向・画質・保存ボタンがすべて無効になる（再生ボタン自体は有効のまま停止できる）。
 
 ### 4.1 ヘッダーのリンク
 
@@ -340,12 +341,16 @@ pangram-animation/
 
 - 完成状態ではなく、**静止画（`drawImage`）**を描く。パレットに全文字が揃い、作品が装飾表記で配置された画像になる。
 - 画像サイズは 7.3 の式による。
-- 単体モードの保存ファイル名は `pangram.png`。単体モードのPNG保存はプレビューのCanvasをそのまま書き出す。
+- 保存ファイル名は `pangram.png`（単体モード）。単体モードでも一括モードと同じく `createPNGBlob` で画像を新たに描画して書き出す（以前はプレビューのCanvasをそのまま書き出していた）。
+- 画質が「低品質」のときは、横幅620pxに縮小した画像を書き出す（9.8節）。
 
 ### 9.2 GIF（`createGIFBlob`）
 
-- オフスクリーンCanvasに、0ms から全体の長さ未満まで、**100msごと**に1フレームを描画する。
-- 各フレームで `quantize(…, 256)` と `applyPalette` を行い、`writeFrame(index, 幅, 高さ, { palette, delay: 100, repeat: 0 })` で書き込む（`repeat: 0` は無限ループ）。
+- オフスクリーンCanvasに、0ms から全体の長さ未満まで、**100msごと**に1フレームを描画する（10fps相当）。
+- **静止フレームの統合**：直前のフレームとピクセルがまったく同じ場合は、新しいフレームを作らず、直前のフレームの表示時間（delay）を100msずつ延ばす。待機中の静止区間が1枚になり、フレーム数と容量が減る。再生時間と見た目は変わらない。
+  - 例：NGS46（全体17,600ms）は176フレーム → 97フレーム。最長の表示時間は約5.1秒。
+- 統合後の各フレームで `quantize(…, 256)` と `applyPalette` を行い、`writeFrame(index, 幅, 高さ, { palette, delay, repeat: 0 })` で書き込む（`delay` は統合したフレームの合計時間、`repeat: 0` は無限ループ）。
+- 画質が「低品質」のときは、描画したフレームを縮小用のCanvasに写してから取り出す（9.8節）。
 - 生成は同期処理で、ブラウザのメインスレッド上で行う。
 - 保存ファイル名は `pangram.gif`。
 
@@ -393,6 +398,34 @@ pangram-animation/
 1. 「生成した画像（PNG・GIF）は自由にお使いいただけます。」（2026-12-04 追加。`.usage-note`）
 2. 「アニメーションの保存には時間がかかることがあります。」
 
+### 9.8 画質の選択（2026-12-04 追加）
+
+保存する画像（PNG・GIF、単体・一括の両方）の大きさを選べる。④「保存する画像の画質」として、③書字方向の次に独立したセクションで表示する。
+
+| 選択肢 | 表示 | 保存する画像 |
+| --- | --- | --- |
+| 高品質（初期値） | 高品質（標準サイズ） | 7.3節のサイズのまま |
+| 低品質 | 低品質（横幅620px・容量小） | 横幅620pxに縮小（縦横比は維持、高さは `round(高さ × 620 ÷ 幅)`） |
+
+- 画面のプレビューは画質に関係なく同じ（縮小は保存時のみ）。
+- 縮小は、Canvasの `drawImage` に `imageSmoothingQuality = 'high'` を指定して行う。
+- 幅が620px以下の画像は縮小しない（現状の仕様では幅は最小1080pxのため、低品質では常に620pxになる）。
+- 幅が広い作品（12列以上）でも、低品質の幅は620px固定。そのぶん1マスは小さくなる。
+- 注記文：「低品質にすると、保存するPNG・GIFの横幅が620pxに縮小され、ファイルサイズが小さくなります（画面のプレビューは変わりません）。noteなどにアップロードできないときにお試しください。」
+- 設計の背景：noteにGIFを投稿できない問題（7.3MBのGIFで失敗）への対応。noteは横幅620pxを超える画像を縮小して表示する。
+
+**容量の目安**（NGS46、5行の作品、Node上の描画での測定。ブラウザでは多少異なる）
+
+| 作品 | 画質 | 画像サイズ | GIFの容量 |
+| --- | --- | --- | --- |
+| 横書き | 変更前（統合なし） | 1080×1008 | 約6.3MB |
+| 横書き | 高品質 | 1080×1008 | 約3.6MB |
+| 横書き | 低品質 | 620×579 | 約2.3MB |
+| 縦書き | 高品質 | 1080×1488 | 約4.6MB |
+| 縦書き | 低品質 | 620×854 | 約2.8MB |
+| 横書き15列 | 高品質 | 1464×912 | 約3.7MB |
+| 横書き15列 | 低品質 | 620×386 | 約1.6MB |
+
 ---
 
 ## 10. プレビューCanvasの表示
@@ -417,7 +450,7 @@ pangram-animation/
 | 6. 50音順の移動順序 | `getKanaColumns`、`getKanaOrder` |
 | 7. Canvas上の座標計算 | `getPaletteTop`、`getRequiredGridColumns`、`getImageWidthFromColumns`、`getImageWidth`、`getPaletteColumnX`、`getImageHeight`、`getPalettePosition`、`getRequiredGridRows`、`getTextPositions`、`getDecoratedPositions` |
 | 8. Canvas描画 | `drawTile`、`drawBackground`、`drawCanvasArea`、`drawGrid`、`drawPaletteBackground`、`drawPalette`、`drawImage` |
-| 9. アニメーション | `getMoveData`、`getAnimationTimes`、`getAnimationDuration`、`getAnimatedPosition`、`drawMovingTiles`、`drawAnimationFrame`、`createGIFBlob`、`createPNGBlob`、`downloadBlob`、`waitForRender`、`waitBeforeResetSaving` |
+| 9. アニメーション | `getMoveData`、`getAnimationTimes`、`getAnimationDuration`、`getAnimatedPosition`、`drawMovingTiles`、`drawAnimationFrame`、`getOutputSize`、`isSameImageData`、`writeGIFFrame`、`createGIFBlob`、`createPNGBlob`、`downloadBlob`、`waitForRender`、`waitBeforeResetSaving` |
 | 10. メインコンポーネント | `App`（state、`useMemo`、`useEffect` 2本、保存ハンドラ4つ、JSX） |
 
 ### 11.1 主な state・ref
@@ -428,6 +461,7 @@ pangram-animation/
 | `decoratedText` | 単体モードの入力 |
 | `batchText` | 一括モードの入力 |
 | `direction` | 書字方向（初期値 `horizontal`） |
+| `imageQuality` | 保存画像の画質（`'high'` / `'low'`、初期値 `'high'`。型は `ImageQuality`、低品質の幅は定数 `LOW_QUALITY_WIDTH` = 620） |
 | `isPlaying` | アニメーション再生中か |
 | `isSaving` / `savingLockRef` | 保存処理中か（state と同期ロック） |
 | `isBatchMode` | 一括モードか（初期値 false） |
@@ -520,6 +554,30 @@ push後、GitHubリポジトリの Actions で最新ワークフローに緑の�
 - 変更はこの1行のみ。`npm run build` が成功し、ビルド後の `dist/index.html` でも `lang="ja"` になることを確認した。
 - GitHubへのpushは未実施（`index.html` を差し替えて、13章の手順で反映する）。
 
+### 2026-12-04（画質の選択、GIFの静止フレーム統合）
+
+**背景**：noteにGIFを投稿できない（7.3MBのGIFでアップロードに失敗）。fpsは10fpsで、fpsに制限は見つからなかったため、容量の削減を優先した。
+
+**変更内容**
+
+- ④「保存する画像の画質」（高品質 / 低品質のラジオボタン）を追加。書字方向（③）の次の独立したセクション。初期値は高品質。低品質は横幅620pxで保存する。PNG・GIF、単体・一括のすべての保存に適用（9.8節）。
+- GIF生成で、直前と同じフレームを1枚にまとめて表示時間を延ばすようにした（9.2節）。再生時間・見た目は変わらない。
+- 単体モードのPNG保存を、プレビューCanvasの書き出しから `createPNGBlob` による再描画に変更した（出力される画像は同じ）。
+- セクション番号：③書字方向、④保存する画像の画質（新規）、⑤アニメーションを確認して保存（旧④）。
+
+**コード上の変更点**
+
+- 追加：型 `ImageQuality`、定数 `LOW_QUALITY_WIDTH`、関数 `getOutputSize`、`isSameImageData`、`writeGIFFrame`、state `imageQuality`
+- 引数を変更：`createGIFBlob`、`createPNGBlob`（画質を追加）
+- `App.css`：`.quality-note` を追加
+
+**確認内容**
+
+- 型チェック・ビルド成功、`npm run lint` は警告1件のまま（16章の項目4。新たな警告なし）。
+- Node上で `createGIFBlob` / `createPNGBlob` を実行し、Pillowで確認：4パターン（横書き・縦書き・15列の高品質 / 低品質）すべてで、フレーム数97、合計再生時間17,600ms、ループ無限、画像サイズは想定どおり（低品質は620px幅）。
+- 低品質のPNGを目視で確認し、文字が読めること、パレットの右端が保たれていることを確認。
+- noteへの実際のアップロード、ブラウザ実機での保存は未確認。
+
 ---
 
 ## 15. 現時点の仕様・注意事項
@@ -537,9 +595,9 @@ push後、GitHubリポジトリの Actions で最新ワークフローに緑の�
 ## 16. 改良候補（未実施）
 
 1. **列数の上限**：上限（例：40列）を設け、超えた場合はエラーメッセージを表示する（要判断）。
-2. **GIF生成の高速化・軽量化**
-   - 静止している区間（待機時間）の同一フレームを1枚にまとめ、遅延を長くする。
-   - パレットを1回だけ作り、全フレームで使い回す（現在は毎フレーム `quantize`）。
+2. **GIF生成の高速化・軽量化**（静止フレームの統合は2026-12-04に実施済み）
+   - パレットを1回だけ作り、全フレームで使い回す（現在は統合後の各フレームで `quantize`）。
+   - 前フレームとの差分領域だけを書き込む。
    - Web Worker化、または処理の分割で画面の固まりを防ぐ。
    - 進捗表示（特に一括保存）。
 3. **コードの分割**：`App.tsx`（約1700行）を、規定・正規化、座標・描画、アニメーション、GIF/PNG出力、UIに分ける。
@@ -555,7 +613,9 @@ push後、GitHubリポジトリの Actions で最新ワークフローに緑の�
 
 ## 17. 次回再開時の確認項目
 
-- 公開サイトで単体PNG・GIF保存を確認する。
+- 公開サイトで単体PNG・GIF保存を確認する（高品質・低品質の両方）。
+- 低品質で保存したGIFが、noteにアップロードできるか確認する。できない場合は、エラーメッセージの文言・ファイルサイズ・端末を記録する。
+- 高品質のGIFの容量が、統合後に小さくなっているか（実機）を確認する。
 - 空欄時の単体PNG保存を確認する。
 - 12列以上の作品（横書き・縦書き）で、画像・GIF・一括ZIPが正しく作られることを確認する。
 - 一括PNG ZIP・GIF ZIPの内容と連番ファイル名を確認する。
@@ -577,6 +637,16 @@ push後、GitHubリポジトリの Actions で最新ワークフローに緑の�
 | `npm run lint` | エラー 0 件、警告 1 件（再生用 `useEffect` の依存配列に `previewText` がない。16章の項目4） |
 | `<html lang="ja">` への変更後の `npm run build` | 成功。`dist/index.html` が `lang="ja"` になることを確認 |
 | TypeScriptの strict | 明示なしだが有効（検証用コードでエラーになることを確認） |
+
+### 画質選択・静止フレーム統合後の検証
+
+| 確認項目 | 結果 |
+| --- | --- |
+| `npm run build` | 成功 |
+| `npm run lint` | エラー 0 件、警告 1 件（16章の項目4のまま） |
+| GIFの構造（Pillow） | 4パターンとも 97 フレーム、合計 17,600ms、ループ無限。最長の表示時間 5,100ms、最短 100ms |
+| 画像サイズ | 高品質 1080×1008 / 1080×1488 / 1464×912、低品質 620×579 / 620×854 / 620×386 |
+| 低品質PNGの目視確認 | 文字が読める。パレットは右端基準のまま |
 
 制約：
 

@@ -1,3 +1,4 @@
+
 #root {
   min-height: 100vh;
 }
@@ -220,4 +221,9 @@ footer {
 .usage-note {
   color: #666;
   margin-bottom: 0;
+}
+
+
+.quality-note {
+  margin: 12px 0 0;
 }

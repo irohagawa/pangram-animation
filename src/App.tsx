@@ -1,3 +1,4 @@
+
 import { GIFEncoder, quantize, applyPalette } from 'gifenc'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import JSZip from 'jszip'
@@ -14,6 +15,9 @@ const MIN_GRID_COLUMNS = 11
 
 // パレットの列数（右端に固定され、幅が伸びたときは左側に余白ができる）
 const PALETTE_COLUMNS = 11
+
+// 低品質で保存するときの画像の横幅
+const LOW_QUALITY_WIDTH = 620
 
 const CANVAS_PADDING = 12
 const CANVAS_TOP = CANVAS_PADDING
@@ -77,6 +81,9 @@ const regulations = {
 type Regulation = keyof typeof regulations
 
 type WritingDirection = 'horizontal' | 'vertical'
+
+// 保存する画像の画質（high：標準サイズ、low：横幅を縮小して容量を小さくする）
+type ImageQuality = 'high' | 'low'
 
 type ValidationResult = {
   success: boolean
@@ -1105,15 +1112,74 @@ function drawAnimationFrame(
   )
 }
 
+// 保存する画像のサイズ（低品質のときは横幅を LOW_QUALITY_WIDTH に縮小）
+function getOutputSize(
+  imageWidth: number,
+  imageHeight: number,
+  quality: ImageQuality,
+): { width: number; height: number } {
+  if (quality === 'high' || imageWidth <= LOW_QUALITY_WIDTH) {
+    return { width: imageWidth, height: imageHeight }
+  }
+
+  return {
+    width: LOW_QUALITY_WIDTH,
+    height: Math.round((imageHeight * LOW_QUALITY_WIDTH) / imageWidth),
+  }
+}
+
+// 2つの画像データがまったく同じか
+function isSameImageData(
+  a: Uint8ClampedArray,
+  b: Uint8ClampedArray,
+): boolean {
+  if (a.length !== b.length) return false
+
+  const a32 = new Uint32Array(a.buffer, a.byteOffset, a.length >> 2)
+  const b32 = new Uint32Array(b.buffer, b.byteOffset, b.length >> 2)
+
+  for (let i = 0; i < a32.length; i++) {
+    if (a32[i] !== b32[i]) return false
+  }
+
+  return true
+}
+
+// 1フレームをGIFに書き込む
+function writeGIFFrame(
+  gif: ReturnType<typeof GIFEncoder>,
+  data: Uint8ClampedArray,
+  width: number,
+  height: number,
+  delay: number,
+): void {
+  const palette = quantize(data, 256)
+  const index = applyPalette(data, palette)
+
+  gif.writeFrame(index, width, height, {
+    palette,
+    delay,
+    repeat: 0,
+  })
+}
+
 // GIFデータを生成する共通関数
 function createGIFBlob(
   regulation: Regulation,
   cleanText: string,
   decoratedText: string,
   direction: WritingDirection,
+  quality: ImageQuality,
 ): Blob | null {
   const imageWidth = getImageWidth(cleanText, direction)
   const imageHeight = getImageHeight(cleanText, direction)
+  const { width: outputWidth, height: outputHeight } = getOutputSize(
+    imageWidth,
+    imageHeight,
+    quality,
+  )
+  const needsScaling =
+    outputWidth !== imageWidth || outputHeight !== imageHeight
 
   const moves = getMoveData(regulation, cleanText, direction)
 
@@ -1128,7 +1194,26 @@ function createGIFBlob(
   const ctx = offscreenCanvas.getContext('2d')
   if (!ctx) return null
 
+  // 低品質のときは、描画したフレームを縮小用のCanvasに写して取り出す
+  let scaledCanvas: HTMLCanvasElement | null = null
+  let scaledCtx: CanvasRenderingContext2D | null = null
+
+  if (needsScaling) {
+    scaledCanvas = document.createElement('canvas')
+    scaledCanvas.width = outputWidth
+    scaledCanvas.height = outputHeight
+    scaledCtx = scaledCanvas.getContext('2d')
+    if (!scaledCtx) return null
+
+    scaledCtx.imageSmoothingEnabled = true
+    scaledCtx.imageSmoothingQuality = 'high'
+  }
+
   const gif = GIFEncoder()
+
+  // 直前のフレームと同じ画像が続くときは、1枚にまとめて表示時間を長くする
+  let pendingData: Uint8ClampedArray | null = null
+  let pendingDelay = 0
 
   for (
     let elapsed = 0;
@@ -1145,21 +1230,56 @@ function createGIFBlob(
       moves,
     )
 
-    const imageData = ctx.getImageData(
-      0,
-      0,
-      imageWidth,
-      imageHeight,
+    let imageData: ImageData
+
+    if (scaledCanvas && scaledCtx) {
+      scaledCtx.drawImage(
+        offscreenCanvas,
+        0,
+        0,
+        outputWidth,
+        outputHeight,
+      )
+      imageData = scaledCtx.getImageData(
+        0,
+        0,
+        outputWidth,
+        outputHeight,
+      )
+    } else {
+      imageData = ctx.getImageData(0, 0, imageWidth, imageHeight)
+    }
+
+    if (
+      pendingData !== null &&
+      isSameImageData(pendingData, imageData.data)
+    ) {
+      pendingDelay += frameInterval
+      continue
+    }
+
+    if (pendingData !== null) {
+      writeGIFFrame(
+        gif,
+        pendingData,
+        outputWidth,
+        outputHeight,
+        pendingDelay,
+      )
+    }
+
+    pendingData = imageData.data
+    pendingDelay = frameInterval
+  }
+
+  if (pendingData !== null) {
+    writeGIFFrame(
+      gif,
+      pendingData,
+      outputWidth,
+      outputHeight,
+      pendingDelay,
     )
-
-    const palette = quantize(imageData.data, 256)
-    const index = applyPalette(imageData.data, palette)
-
-    gif.writeFrame(index, imageWidth, imageHeight, {
-      palette,
-      delay: frameInterval,
-      repeat: 0,
-    })
   }
 
   gif.finish()
@@ -1178,6 +1298,7 @@ function createPNGBlob(
   cleanText: string,
   decoratedText: string,
   direction: WritingDirection,
+  quality: ImageQuality,
 ): Promise<Blob | null> {
   const gridRows = getRequiredGridRows(cleanText, direction)
   const imageWidth = getImageWidth(cleanText, direction)
@@ -1200,8 +1321,32 @@ function createPNGBlob(
     imageHeight,
   )
 
+  // 低品質のときは、横幅を縮小した画像を書き出す
+  const { width: outputWidth, height: outputHeight } = getOutputSize(
+    imageWidth,
+    imageHeight,
+    quality,
+  )
+
+  let outputCanvas = canvas
+
+  if (outputWidth !== imageWidth || outputHeight !== imageHeight) {
+    const scaledCanvas = document.createElement('canvas')
+    scaledCanvas.width = outputWidth
+    scaledCanvas.height = outputHeight
+
+    const scaledCtx = scaledCanvas.getContext('2d')
+    if (!scaledCtx) return Promise.resolve(null)
+
+    scaledCtx.imageSmoothingEnabled = true
+    scaledCtx.imageSmoothingQuality = 'high'
+    scaledCtx.drawImage(canvas, 0, 0, outputWidth, outputHeight)
+
+    outputCanvas = scaledCanvas
+  }
+
   return new Promise<Blob | null>((resolve) => {
-    canvas.toBlob(resolve, 'image/png')
+    outputCanvas.toBlob(resolve, 'image/png')
   })
 }
 
@@ -1252,6 +1397,10 @@ function App() {
 
   const [direction, setDirection] =
     useState<WritingDirection>('horizontal')
+
+  // 保存する画像の画質（初期値は高品質）
+  const [imageQuality, setImageQuality] =
+    useState<ImageQuality>('high')
 
   const [isPlaying, setIsPlaying] = useState(false)
 
@@ -1421,12 +1570,13 @@ function App() {
     await waitForRender()
 
     try {
-      const canvas = canvasRef.current
-      if (!canvas) return
-
-      const blob = await new Promise<Blob | null>((resolve) => {
-        canvas.toBlob(resolve, 'image/png')
-      })
+      const blob = await createPNGBlob(
+        regulation,
+        cleanText,
+        decoratedText,
+        direction,
+        imageQuality,
+      )
 
       if (!blob) return
 
@@ -1453,6 +1603,7 @@ function App() {
         cleanText,
         decoratedText,
         direction,
+        imageQuality,
       )
 
       if (!blob) return
@@ -1489,6 +1640,7 @@ function App() {
           clean,
           work,
           direction,
+          imageQuality,
         )
 
         if (blob) {
@@ -1531,6 +1683,7 @@ function App() {
           clean,
           work,
           direction,
+          imageQuality,
         )
 
         if (blob) {
@@ -1699,7 +1852,7 @@ function App() {
       )}
 
       <section className="section">
-        <h2>③ 書字方向</h2>
+        <h2>③ 書字方向を選択</h2>
 
         <div className="direction">
           <label>
@@ -1729,7 +1882,41 @@ function App() {
       </section>
 
       <section className="section">
-        <h2>④ アニメーションを確認して保存</h2>
+        <h2>④ 保存する画像の画質を選択</h2>
+
+        <div className="direction">
+          <label>
+            <input
+              type="radio"
+              name="imageQuality"
+              value="high"
+              checked={imageQuality === 'high'}
+              onChange={() => setImageQuality('high')}
+              disabled={isPlaying}
+            />
+            高品質（標準）
+          </label>
+
+          <label>
+            <input
+              type="radio"
+              name="imageQuality"
+              value="low"
+              checked={imageQuality === 'low'}
+              onChange={() => setImageQuality('low')}
+              disabled={isPlaying}
+            />
+            低品質（note投稿用など）
+          </label>
+        </div>
+
+        <p className="description quality-note">
+          以下のプレビューは実際の画質とは異なります。
+        </p>
+      </section>
+
+      <section className="section">
+        <h2>⑤ アニメーションを確認して保存</h2>
 
         <div className="action-buttons">
           <button
